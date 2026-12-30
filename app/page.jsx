@@ -1,5 +1,6 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
+import SocialAccounts from './social-accounts';
 import {LayoutGrid,Film,Users,CalendarDays,BarChart3,Settings,ArrowUpRight,Play,RefreshCw,Plus,X,ChevronLeft,ChevronRight,Download,CheckCircle2,Clock,Radio,Camera,MonitorPlay,Music2} from 'lucide-react';
 import {status} from '../lib/view.mjs';
 const nav=[['Overview',LayoutGrid],['Video Library',Film],['Social Accounts',Users],['Calendar',CalendarDays],['Analytics',BarChart3],['Settings',Settings]];
@@ -41,6 +42,7 @@ export default function Dashboard(){
  const [range,setRange]=useState('30'),[platform,setPlatform]=useState('all'),[period,setPeriod]=useState('Month'),[anchor,setAnchor]=useState(new Date());
  const [prefs,setPrefs]=useState(blank.settings),[dest,setDest]=useState([]),[tab,setTab]=useState('instagram-reels'),[caption,setCaption]=useState(''),[tags,setTags]=useState(''),[when,setWhen]=useState('');
  const [confirmation,setConfirmation]=useState(null);
+ const authPoll=useRef(null);
  const zone=data.settings.zone, video=data.videos.find(v=>v.id===selected);
  const deliveries=id=>data.deliveries.filter(d=>d.video===id);
  const videoStatus=v=>status(v,deliveries(v.id));
@@ -53,16 +55,60 @@ export default function Dashboard(){
    else setAccountError(social.reason.message);
    setLoading(false);
  }
- useEffect(()=>{void load();const refresh=()=>{void load()};window.addEventListener('focus',refresh);return()=>window.removeEventListener('focus',refresh)},[]);
+ useEffect(()=>{
+   const refresh=()=>{void load()};
+   const callback=new URL(window.location.href);
+   if(callback.searchParams.has('provider')&&callback.searchParams.has('isSuccess')){
+     setPage('Social Accounts');
+     setNotice(callback.searchParams.get('isSuccess')==='true'?'Authorization completed. Refreshing accounts.':'Authorization did not complete. You can try again.');
+     for(const key of ['provider','projectId','isSuccess','accountIds','failedAccountIds','error'])callback.searchParams.delete(key);
+     history.replaceState(null,'',callback);
+     localStorage.setItem('companion-account-refresh',String(Date.now()));
+   }else if(sessionStorage.getItem('companion-account-auth')){
+     setPage('Social Accounts');
+   }
+   sessionStorage.removeItem('companion-account-auth');
+   const storage=e=>{if(e.key==='companion-account-refresh'){clearInterval(authPoll.current);refresh()}};
+   refresh();
+   window.addEventListener('focus',refresh);
+   window.addEventListener('pageshow',refresh);
+   window.addEventListener('storage',storage);
+   return()=>{clearInterval(authPoll.current);window.removeEventListener('focus',refresh);window.removeEventListener('pageshow',refresh);window.removeEventListener('storage',storage)};
+ },[]);
  useEffect(()=>{const esc=e=>{if(e.key==='Escape'){if(confirmation)setConfirmation(null);else setSelected(null)}};window.addEventListener('keydown',esc);return()=>window.removeEventListener('keydown',esc)},[confirmation]);
  function copy(v,key){setTab(key);setCaption(v.info.platforms[key]?.caption||'');setTags((v.info.platforms[key]?.hashtags||[]).map(t=>'#'+t).join(' '))}
  function open(v){setSelected(v.id);copy(v,'instagram-reels');setDest(data.settings.destinations.filter(a=>accounts.some(x=>x.id===a&&x.allowed)));setWhen(localInput(zone))}
+ async function connect(body,username){
+   const tab=window.open('about:blank','_blank');
+   if(tab)tab.opener=null;
+   setBusy(true);setError('');setNotice('');
+   try{
+     const result=await request('connect',body);
+     if(!tab){
+       sessionStorage.setItem('companion-account-auth','true');
+       window.location.assign(result.url);
+       return;
+     }
+     tab.location.replace(result.url);
+     setNotice(username?'Choose '+username+' in the authorization tab.':'Choose the profile you want to add. Use the provider’s account switcher if needed.');
+     clearInterval(authPoll.current);
+     let checks=0;
+     authPoll.current=setInterval(async()=>{
+       if(++checks>=12||tab.closed){
+         clearInterval(authPoll.current);
+         void load();
+         return;
+       }
+       try{setAccounts(await request('accounts'));setAccountError('')}catch{}
+     },5000);
+   }catch(e){tab?.close();setError(e.message)}
+   finally{setBusy(false)}
+ }
  async function act(path,body,message){
    setBusy(true);setError('');setNotice('');
    try{
      const result=await request(path,body);
-     if(path==='connect')window.location.assign(result.url);
-     else{
+     {
        const output=Array.isArray(result)?result.map(x=>nameFor(x.account)+': '+x.state).join(' · '):path==='refresh'&&result.errors?`${result.errors} delivery checks could not be completed.`:message;
        await load();setNotice(output||'Saved.');
      }
@@ -79,7 +125,7 @@ export default function Dashboard(){
  const statCards=[
    ['Videos produced',data.videos.length,Film],['Awaiting approval',pending,Clock],['Approved videos',approved,CheckCircle2],
    ['Scheduled videos',new Set(queued.map(d=>d.video)).size,CalendarDays],['Published videos',new Set(published.map(d=>d.video)).size,Radio],
-   ['Connected accounts',accounts.filter(a=>a.status==='connected').length,Users],['Total views',showMetric('views',summarize(published,'views')),Play],
+   ['Connected accounts',accounts.filter(a=>a.status==='connected'&&!a.hidden).length,Users],['Total views',showMetric('views',summarize(published,'views')),Play],
    ['Total engagement',engagement.every(n=>n===null)?'—':count(engagement.reduce((a,b)=>a+(b||0),0)),BarChart3]
  ];
  const subtitle={'Overview':'Review your latest videos and keep your publishing on track.','Video Library':'Watch, review and prepare finished videos for release.','Social Accounts':'Manage connections and choose where Companion can publish.','Calendar':'See what’s scheduled and what’s already live.','Analytics':'Measure how your published videos perform.','Settings':'Manage publishing preferences and integrations.'};
@@ -105,7 +151,7 @@ export default function Dashboard(){
  {notice&&<div className="alert success" role="status">{notice}<button aria-label="Dismiss message" onClick={()=>setNotice('')}><X size={17}/></button></div>}
  {page==='Overview'&&<><div className="stats">{statCards.map(([label,n,C])=><article className="stat" key={label}><div><span>{label}</span><C size={17}/></div><strong>{loading?'—':n}</strong></article>)}</div><div className="overview-columns"><section><div className="section-head"><h2>Recent videos</h2><button className="link" onClick={()=>setPage('Video Library')}>View library <ArrowUpRight size={15}/></button></div>{grid(data.videos.slice(0,3))}</section><section><div className="section-head"><h2>Upcoming posts</h2><button className="link" onClick={()=>setPage('Calendar')}>Calendar <ArrowUpRight size={15}/></button></div>{queued.length?<div className="panel rows">{queued.slice(0,6).map(d=><button className="row" key={d.video+d.account} onClick={()=>open(byId(d.video))}><Icon platform={d.platform}/><span><strong>{byId(d.video)?.info.title}</strong><small>{date(d.date,zone,{dateStyle:'medium',timeStyle:'short'})}</small></span><ChevronRight size={15}/></button>)}</div>:<Empty icon={CalendarDays} title="The calendar is clear">Scheduled posts will appear here.</Empty>}</section></div></>}
  {page==='Video Library'&&<><div className="toolbar"><input placeholder="Search videos" aria-label="Search videos" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Filter by status" value={filter} onChange={e=>setFilter(e.target.value)}>{['All videos','Awaiting approval','Approved','Rejected','Scheduled','Published','Failed to publish'].map(s=><option key={s}>{s}</option>)}</select></div>{grid(list)}</>}
- {page==='Social Accounts'&&<><div className="toolbar">{['instagram','tiktok','youtube'].map(p=><button key={p} className="button" disabled={busy||!data.integration} onClick={()=>act('connect',{platform:p})}><Plus size={16}/>{names[p]}</button>)}<button className="button" onClick={load}><RefreshCw size={16}/> Refresh</button></div>{accountError&&<div className="alert">{accountError}</div>}<div className="panel rows">{accounts.length?accounts.map(a=><div className="row account" key={a.id}>{a.picture?<img className="profile" src={a.picture} alt="" referrerPolicy="no-referrer"/>:<span className="avatar"><Icon platform={a.platform}/></span>}<span><strong>{a.username||'Unnamed account'}</strong><small>{names[a.platform]||a.platform} · {a.status}{a.protected?' · TeacherLyft protected':''}</small></span>{a.status!=='connected'&&icons[a.platform]&&<button className="button" disabled={busy} onClick={()=>act('connect',{platform:a.platform})}>Reconnect</button>}<label className="check"><input type="checkbox" checked={data.settings.allowed.includes(a.id)} disabled={busy||a.protected||a.status!=='connected'||!icons[a.platform]} onChange={e=>act('assign',{account:a.id,allowed:e.target.checked})}/> Companion</label></div>):<Empty icon={Users} title="No accounts available"/>}</div></>}
+ {page==='Social Accounts'&&<SocialAccounts accounts={accounts} accountError={accountError} busy={busy} integration={data.integration} act={act} connect={connect} confirm={confirm} refresh={load}/>}
  {page==='Calendar'&&<div className="panel calendar"><div className="toolbar"><div className="pager"><button className="button icon" aria-label="Previous period" onClick={()=>switchPeriod(-1)}><ChevronLeft size={18}/></button><button className="button icon" aria-label="Next period" onClick={()=>switchPeriod(1)}><ChevronRight size={18}/></button></div><h2>{date(anchor,zone,{month:'long',year:'numeric'})}</h2><div className="toggle">{['Month','Week'].map(p=><button className={p===period?'on':''} key={p} onClick={()=>setPeriod(p)}>{p}</button>)}</div></div><div className="calendar-grid">{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=><div className="weekday" key={d}>{d}</div>)}{days.map(day=>{const k=day.toISOString().slice(0,10);return <div className={'day '+(day.getUTCMonth()!==anchorDate[1]-1?'muted':'')} key={k}><span className={k===dkey(new Date())?'today':''}>{day.getUTCDate()}</span>{[...queued,...published].filter(d=>dkey(d.date)===k).map(d=><button title={byId(d.video)?.info.title+' · '+names[d.platform]} key={d.video+d.account} onClick={()=>open(byId(d.video))}><Icon platform={d.platform} size={12}/><span>{date(d.date,zone,{hour:'numeric',minute:'2-digit'})} · {byId(d.video)?.info.title}</span></button>)}</div>})}</div></div>}
  {page==='Analytics'&&<><div className="toolbar"><select aria-label="Date range" value={range} onChange={e=>setRange(e.target.value)}><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="all">All time</option></select><select aria-label="Social platform" value={platform} onChange={e=>setPlatform(e.target.value)}><option value="all">All platforms</option>{Object.entries(icons).map(([id])=><option key={id} value={id}>{names[id]}</option>)}</select></div><div className="stats">{metrics.map(([id,label])=><article className="stat" key={id}><div>{label}</div><strong>{showMetric(id,summarize(filtered,id))}</strong></article>)}</div><p className="muted analytics-note">Lifetime metrics for posts published in the selected period. A dash indicates unavailable data.</p><div className="overview-columns"><section><h2>Best-performing videos</h2><div className="panel rows">{data.videos.filter(v=>summarize(filtered.filter(d=>d.video===v.id),'views')!==null).sort((a,b)=>summarize(filtered.filter(d=>d.video===b.id),'views')-summarize(filtered.filter(d=>d.video===a.id),'views')).slice(0,8).map(v=><button className="row" key={v.id} onClick={()=>open(v)}>{thumb(v)}<span><strong>{v.info.title}</strong><small>{count(summarize(filtered.filter(d=>d.video===v.id),'views'))} views</small></span><ChevronRight size={16}/></button>)}{!filtered.some(d=>d.metrics?.views!=null)&&<Empty icon={BarChart3} title="No view data for this period"/>}</div></section><section><h2>Performance by platform</h2><div className="panel rows">{Object.keys(icons).filter(p=>platform==='all'||platform===p).map(p=><div className="row" key={p}><Icon platform={p}/><span><strong>{names[p]}</strong><small>{filtered.filter(d=>d.platform===p).length} posts in range</small></span><strong>{showMetric('views',summarize(filtered.filter(d=>d.platform===p),'views'))} views</strong></div>)}</div></section></div></>}
  {page==='Settings'&&<form className="panel settings" onSubmit={e=>{e.preventDefault();act('settings',prefs)}}><h2>Publishing preferences</h2><div className="form-grid"><label>Daily video target<select value={prefs.target} onChange={e=>setPrefs({...prefs,target:Number(e.target.value)})}><option value="1">One video</option><option value="2">Two videos</option></select></label><label>Time zone<input required value={prefs.zone} onChange={e=>setPrefs({...prefs,zone:e.target.value})}/></label><label>Preferred publishing times<input type="time" value={prefs.times[0]} required onChange={e=>setPrefs({...prefs,times:[e.target.value,...prefs.times.slice(1)]})}/><input type="time" aria-label="Second publishing time" value={prefs.times[1]||''} onChange={e=>setPrefs({...prefs,times:e.target.value?[prefs.times[0],e.target.value]:[prefs.times[0]]})}/></label><label>Monthly budget limit (USD)<input type="number" min="0" max="100" value={prefs.budget} onChange={e=>setPrefs({...prefs,budget:Number(e.target.value)})}/></label></div><h3>Default Companion destinations</h3>{accounts.filter(a=>a.allowed).map(a=><label key={a.id} className="check"><input type="checkbox" checked={prefs.destinations.includes(a.id)} onChange={e=>setPrefs({...prefs,destinations:e.target.checked?[...prefs.destinations,a.id]:prefs.destinations.filter(id=>id!==a.id)})}/>{names[a.platform]} · {a.username}</label>)}{!accounts.some(a=>a.allowed)&&<p className="muted">Choose Companion destinations in Social Accounts.</p>}<h3>Integrations</h3><p>Post for Me · {data.integration?(accountError?'Connection check failed':'Configured'):'Not configured'}</p><p>Human approval · Always required</p><button className="button primary" disabled={busy}>Save settings</button></form>}

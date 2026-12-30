@@ -59,3 +59,12 @@ npm run dev
 ```
 
 For local use, supply dashboard settings with an ignored local env file or process environment. Set `DASHBOARD_ORIGIN=http://localhost:3000` and use isolated development storage. The unit tests cover the auth, destination, confirmation, range, scheduling payload and metrics logic. Complete the first authenticated cloud sync and browser playback with publishing disabled after configuring Vercel. A successful production build does not provision those services.
+## Managing social connections
+
+Use **Connect another account** to start a fresh Post for Me authorization for the selected platform. Use the platform’s account switcher to pick a different profile. To restore an existing account, choose **Reconnect** on its row and authorize the same profile. The reconnect request preserves its existing Post for Me external ID. For account types that require a different setup, the reconnect button opens Post for Me.
+
+Set the Post for Me project’s completion redirect to the dashboard origin. The Social Accounts page re-reads the official account list after authorization returns and when the dashboard regains focus. A short background refresh also runs after opening authorization. New identities appear under **Other accounts** until explicitly assigned. TeacherLyft and any `PROTECTED_SOCIAL_ACCOUNT_IDS` stay ineligible for Companion publishing.
+
+**Hide from workspace** is a local preference. It removes the account from publishing choices and defaults while keeping the connection, assignment history and old deliveries. **Disconnect** requires confirmation and calls the official history-preserving disconnect endpoint. It affects all users of that Post for Me project. Resolve an account’s pending deliveries before disconnecting, hiding or removing the account from Companion.
+
+[Post for Me authorization redirects](https://docs.postforme.dev/guides/connection-redirects) · [Disconnect and reconnect](https://docs.postforme.dev/guides/removing-accounts)
