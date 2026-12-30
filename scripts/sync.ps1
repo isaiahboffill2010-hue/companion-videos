@@ -22,5 +22,3 @@ if ($CheckOnly) {
         node --env-file="$envFile" $entry $Studio
     }
 }
-
-
