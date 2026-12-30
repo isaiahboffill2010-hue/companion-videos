@@ -26,7 +26,7 @@ The operator signs in using the browser’s HTTP authentication prompt. All dash
 
 ## Windows sync
 
-Leave the existing shared `Companion-Marketing/Creative-Director/.env.local` in place. Add `DASHBOARD_ORIGIN`, `STUDIO_SYNC_TOKEN` and `BLOB_READ_WRITE_TOKEN` there. Keep Gemini and Post for Me credentials in the same shared file. Use `FFMPEG_EXE` only if FFmpeg is absent from the Windows PATH.
+Leave the existing shared `Companion-Marketing/Creative-Director/.env.local` in place. Add `DASHBOARD_ORIGIN` and `STUDIO_SYNC_TOKEN` there. Keep `BLOB_READ_WRITE_TOKEN` in Vercel. Keep Gemini and Post for Me credentials in the same shared file. Use `FFMPEG_EXE` only if FFmpeg is absent from the Windows PATH.
 
 From the dashboard checkout beside the marketing workspace:
 
