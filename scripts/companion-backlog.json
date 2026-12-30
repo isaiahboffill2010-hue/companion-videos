@@ -1,0 +1,13 @@
+[
+  {"file":"companion-pixel-robot.mp4","title":"Meet Pixel Robot","description":"Early Companion preview showing Pixel Robot and the summon and chat interface.","kind":"test"},
+  {"file":"ThreeJS-Test/Relay-07-ThreeJS.mp4","title":"Relay 07","description":"Approved cinematic animation benchmark featuring Pixel Robot on a night shift.","kind":"test","review":"approved"},
+  {"file":"Cinematic-Test/Eevee-720p-Benchmark.mp4","title":"Pixel Robot Eevee Benchmark","description":"Thirty-frame hardware rendering benchmark for the cinematic Pixel Robot scene.","kind":"test"},
+  {"file":"Reusable-Video/Workflow-Test.mp4","title":"Reusable Workflow Test","description":"Short validation export for the reusable JSON animation workflow.","kind":"test"},
+  {"file":"Official-Reel/What-If-Your-AI-Could-Walk-Out-of-the-Chatbox.mp4","title":"What If Your AI Could Walk Out of the Chatbox? — Original","description":"Original official Companion reel showing Pixel leaving the conversation box. Superseded by the mobile framing correction.","kind":"superseded","review":"approved"},
+  {"file":"Official-Reel/What-If-Your-AI-Could-Walk-Out-of-the-Chatbox-Mobile.mp4","title":"What If Your AI Could Walk Out of the Chatbox?","description":"Pixel walks out of a chatbox in the mobile-safe Companion reel. Follow for the Windows release.","review":"approved"},
+  {"file":"Creative-Director/runs/phase5-smoke/smoke/Export.mp4","title":"Gemini Scene Workflow Smoke Test","description":"Short fixture validating narration, animation timing and export.","kind":"test"},
+  {"file":"Creative-Director/runs/phase5-live-final/Export.mp4","title":"The Static Stare","description":"Pixel’s coffee payoff in the first Gemini-directed animation production test.","kind":"test"},
+  {"file":"Racing-Simulator/Building-a-Zero-Dollar-Racing-Simulator-With-AI.mp4","title":"Building a $0 Racing Simulator With AI — Original","description":"Original illustrated spare-parts racing rig story, superseded by the expanded cut.","kind":"superseded"},
+  {"file":"Racing-Simulator-Revision/Building-a-Zero-Dollar-Racing-Simulator-With-AI-Revised.mp4","title":"Building a $0 Racing Simulator With AI — Revised","description":"Expanded cut featuring the build, failed print and controller calibration before the reference pedal correction.","kind":"superseded"},
+  {"file":"Racing-Simulator-Revision/Building-a-Zero-Dollar-Racing-Simulator-With-AI-Reference-Pedal.mp4","title":"Building a $0 Racing Simulator With AI","description":"An illustrated build story where a developer uses spare parts and a 3D printer to make a home racing rig, with the pedal matching the supplied reference.","review":"approved"}
+]

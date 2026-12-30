@@ -68,3 +68,9 @@ Set the Post for Me project’s completion redirect to the dashboard origin. The
 **Hide from workspace** is a local preference. It removes the account from publishing choices and defaults while keeping the connection, assignment history and old deliveries. **Disconnect** requires confirmation and calls the official history-preserving disconnect endpoint. It affects all users of that Post for Me project. Resolve an account’s pending deliveries before disconnecting, hiding or removing the account from Companion.
 
 [Post for Me authorization redirects](https://docs.postforme.dev/guides/connection-redirects) · [Disconnect and reconnect](https://docs.postforme.dev/guides/removing-accounts)
+
+## Completed-video sync
+
+The worker needs `DASHBOARD_ORIGIN` and `STUDIO_SYNC_TOKEN` in the existing marketing `Creative-Director/.env.local`. Keep the Blob store token in Vercel. Windows receives a short-lived upload token restricted to one private Blob pathname, content type and file size at a time. Completed uploads use the MP4 SHA-256 as their identity. Re-running sync reuses existing objects. The worker records failures in `Studio/state/dashboard-sync-latest.json` and retries each failed upload with bounded backoff.
+
+Autonomous Studio jobs attempt sync immediately after writing their distribution draft. For direct Codex exports, register the finished MP4 with `scripts/sync.ps1 -Video <path-relative-to-Companion-Marketing> -Title <title> -Description <description>`. The durable sidecar queues the video for automatic retry. Install the Windows task with `scripts/install-sync-task.ps1` to catch either kind of export after an interruption. All new finished videos start Awaiting Approval. The explicit backfill inventory carries documented historical review states, and archived tests and superseded edits stay out of publishing.

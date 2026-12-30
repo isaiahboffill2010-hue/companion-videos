@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { put } from '@vercel/blob';
-const origin=process.env.DASHBOARD_ORIGIN;
-const token=process.env.STUDIO_SYNC_TOKEN;
+import { put } from '@vercel/blob/client';
+const origin=process.env.DASHBOARD_ORIGIN?.trim();
+const token=process.env.STUDIO_SYNC_TOKEN?.trim();
 const studio=resolve(process.argv[2]||'../Companion-Marketing/Studio');
 const checkOnly=process.argv.includes('--check-only');
+const marketing=dirname(studio);
+const register=process.argv.indexOf('--register');
+const jobFlag=process.argv.indexOf('--job'), onlyJob=jobFlag>=0?process.argv[jobFlag+1]:null;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const read=async path=>JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''));
 const fingerprint=async path=>{const h=createHash('sha256');for await(const chunk of createReadStream(path))h.update(chunk);return h.digest('hex')};
 async function call(action,extra={}){
@@ -24,7 +28,7 @@ async function candidate(folder,job){
   const draftPath=join(folder,'distributionDraft.json');
   const [draft,exp,technical,review]=await Promise.all([read(draftPath),read(join(folder,'export.json')),read(join(folder,'technical.json')),read(join(folder,'creativeReview.json'))]);
   if(exp.status!=='approved-for-local-review'||technical.pass!==true||review.pass!==true||
-    !/^[a-f0-9]{64}$/.test(exp.sha256)||draft.sha256!==exp.sha256||review.mediaHash!==exp.sha256)return null;
+    !/^[a-f0-9]{64}$/.test(exp.sha256)||draft.sha256!==exp.sha256||(review.mediaHash&&review.mediaHash!==exp.sha256)||(technical.sha256&&technical.sha256!==exp.sha256))return null;
   const [root,video]=await Promise.all([realpath(folder),realpath(exp.video)]);
   const rel=relative(root,video);
   if(rel.startsWith('..')||isAbsolute(rel)||!video.toLowerCase().endsWith('.mp4')||await fingerprint(video)!==exp.sha256)return null;
@@ -35,26 +39,29 @@ async function candidate(folder,job){
     const p=draft.platforms[k];
     return [k,{title:p.title,caption:p.caption,description:p.description,hashtags:p.hashtags}];
   }));
-  return {id:job.slice(0,75)+'-'+exp.sha256.slice(0,16),video,
-    info:{title:draft.content.title,duration,created:mtime.toISOString(),sha:exp.sha256,context:{topic,hook,category,storyStyle,seconds:duration},platforms}};
+  return {id:'sha256-'+exp.sha256,video,
+    info:{title:draft.content.title,description:draft.content.takeaway||platforms['youtube-shorts'].description,duration,created:mtime.toISOString(),sha:exp.sha256,context:{topic,hook,category,storyStyle,seconds:duration},platforms}};
 }
-async function upload(path,file,contentType){
+async function upload(id,name,file,contentType){
+  const ticket=await call('upload-ticket',{id,file:name,bytes:(await stat(file)).size});
+  if(ticket.exists)return;
   try{
-    await put(path,createReadStream(file),{access:'private',contentType,addRandomSuffix:false,allowOverwrite:false,multipart:contentType==='video/mp4'});
+    await put('studio/'+id+'/'+name,createReadStream(file),{access:'private',token:ticket.token,contentType,multipart:name==='video.mp4'});
   }catch(error){
-    if(!/already exists/i.test(error.message))throw Error('Private media upload failed.');
+    const code=error.statusCode||error.status;
+    if(!/already exists/i.test(error.message))throw Error('Private '+name+' upload failed ('+error.name+(code?', HTTP '+code:'')+').');
   }
 }
 async function ingest(x){
-  if((await call('known',{id:x.id})).known)return;
+  if((await call('known',{id:x.id,sha:x.info.sha})).known)return;
   const dir=await mkdtemp(join(tmpdir(),'companion-poster-'));
   try{
     const poster=join(dir,'poster.jpg');
-    const ff=spawnSync(process.env.FFMPEG_EXE||'ffmpeg',['-nostdin','-hide_banner','-loglevel','error','-ss',String(Math.min(1.5,x.info.duration/2)),'-i',x.video,'-vf','scale=450:-2','-frames:v','1','-q:v','3',poster],{windowsHide:true});
-    if(ff.status!==0)throw Error('FFmpeg thumbnail extraction failed.');
-    await upload('studio/'+x.id+'/video.mp4',x.video,'video/mp4');
-    await upload('studio/'+x.id+'/poster.jpg',poster,'image/jpeg');
-    await call('ingest',{id:x.id,info:x.info});
+    const ff=spawnSync(process.env.FFMPEG_EXE||'ffmpeg',['-nostdin','-hide_banner','-loglevel','error','-ss',String(Math.min(4,x.info.duration*.23)),'-i',x.video,'-vf','scale=450:-2','-frames:v','1','-q:v','3',poster],{windowsHide:true});
+    if(ff.status!==0||!(await stat(poster)).size)throw Error('FFmpeg thumbnail extraction failed.');
+    await upload(x.id,'video.mp4',x.video,'video/mp4');
+    await upload(x.id,'poster.jpg',poster,'image/jpeg');
+    await call('ingest',{id:x.id,info:x.info,initialReview:x.initialReview});
   }finally{await rm(dir,{recursive:true,force:true})}
 }
 async function importPerformance(){
@@ -70,20 +77,72 @@ async function importPerformance(){
     }
   }finally{db.close()}
 }
+const allowedPlatforms=['instagram-reels','tiktok','youtube-shorts'];
+async function contained(file){
+  const base=await realpath(marketing), video=await realpath(resolve(marketing,file));
+  const inside=relative(base,video);
+  if(!inside||inside.startsWith('..')||isAbsolute(inside)||!video.toLowerCase().endsWith('.mp4'))throw Error('Export must be a Companion MP4 inside the marketing workspace.');
+  return video;
+}
+async function fromFile(entry){
+  const video=await contained(entry.file);
+  const ff=spawnSync(process.env.FFPROBE_EXE||'ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type','-of','json',video],{encoding:'utf8',windowsHide:true});
+  if(ff.status!==0)throw Error('FFprobe could not read the export.');
+  const probe=JSON.parse(ff.stdout), duration=Number(probe.format?.duration);
+  if(!probe.streams?.some(x=>x.codec_type==='video')||!Number.isFinite(duration)||duration<=0)throw Error('Export has no valid video stream.');
+  if(typeof entry.title!=='string'||!entry.title.trim()||typeof entry.description!=='string'||!entry.description.trim())throw Error('Export title and description are required.');
+  const sha=await fingerprint(video), {mtime}=await stat(video);
+  const platforms=entry.platforms??Object.fromEntries(allowedPlatforms.map(k=>[k,{title:entry.title.slice(0,100),caption:entry.description,description:entry.description,hashtags:['Companion']}]));
+  return {id:'sha256-'+sha,video,initialReview:entry.review||'pending',info:{sha,title:entry.title,description:entry.description,
+    created:entry.created||mtime.toISOString(),duration,kind:entry.kind||'finished',context:{topic:entry.title,seconds:duration},platforms}};
+}
+async function withRetry(x){
+ for(let attempt=0;attempt<3;attempt++){
+   try{await ingest(x);return}catch(error){if(attempt===2)throw error;await sleep(1000*2**attempt)}
+ }
+}
 async function main(){
-  if(!checkOnly&&(!origin||!token||!process.env.BLOB_READ_WRITE_TOKEN))throw Error('Configure dashboard origin, worker token and Blob token.');
-  let failures=0;
+  if(register>=0){
+    const [file,title,description]=process.argv.slice(register+1);
+    if(!file||!title?.trim()||!description?.trim())throw Error('Pass the finished MP4 path, title and description.');
+    const video=await contained(file);
+    try{await writeFile(video+'.dashboard.json',JSON.stringify({title,description},null,2)+'\n',{flag:'wx'})}catch(error){if(error.code!=='EEXIST')throw error}
+  }
+  if(!checkOnly&&(!origin||!token))throw Error('Set DASHBOARD_ORIGIN and STUDIO_SYNC_TOKEN in the shared .env.local. Registered files remain queued.');
+  const report={timestamp:new Date().toISOString(),eligible:0,synced:0,failures:[]};
+  const seen=new Set();
+  async function processVideo(label,load){
+    try{
+      const x=await load();
+      if(!x||seen.has(x.info.sha))return;
+      seen.add(x.info.sha);
+      report.eligible++;
+      if(checkOnly)console.log('Eligible: '+x.info.title+' ('+x.info.duration+' seconds; '+(x.info.kind||'finished')+'; '+(x.initialReview||'pending')+')');
+      else{await withRetry(x);report.synced++;console.log('Synced or already present: '+x.info.title)}
+    }catch(error){
+      report.failures.push({title:label,reason:error.message});
+      console.error('Sync failed for '+label+': '+error.message);
+    }
+  }
+  if(onlyJob&&!/^[a-zA-Z0-9_-]+$/.test(onlyJob))throw Error('Invalid Studio job.');
+  const backlog=onlyJob?[]:await read(new URL('./companion-backlog.json',import.meta.url));
+  for(const entry of backlog)await processVideo(entry.title,()=>fromFile(entry));
+  for(const folder of onlyJob?[]:await readdir(marketing,{withFileTypes:true,recursive:true})){
+    if(!folder.isFile()||!folder.name.endsWith('.mp4.dashboard.json'))continue;
+    const meta=join(folder.parentPath,folder.name), file=meta.slice(0,-'.dashboard.json'.length);
+    await processVideo(folder.name,async()=>fromFile({...await read(meta),file,review:'pending',kind:'finished'}));
+  }
   const root=join(studio,'state','jobs');
   for(const dir of await readdir(root,{withFileTypes:true})){
-    if(!dir.isDirectory()||!/^[a-zA-Z0-9_-]+$/.test(dir.name))continue;
-    try{
-      const x=await candidate(join(root,dir.name),dir.name);
-      if(!x)continue;
-      if(checkOnly)console.log('Eligible: '+x.info.title+' ('+x.info.duration+' seconds)');
-      else{await ingest(x);console.log('Synced or already present: '+x.id)}
-    }catch(e){if(e.code!=='ENOENT'){failures++;console.error('Sync failed for '+dir.name+'.')}}
+    if(!dir.isDirectory()||!/^[a-zA-Z0-9_-]+$/.test(dir.name)||onlyJob&&dir.name!==onlyJob)continue;
+    await processVideo(dir.name,async()=>{
+      try{return await candidate(join(root,dir.name),dir.name)}catch(e){if(e.code==='ENOENT')return null;throw e}
+    });
   }
-  if(!checkOnly)await importPerformance();
-  if(failures)process.exitCode=1;
+  if(!checkOnly){
+    try{if(!onlyJob)await importPerformance()}catch{report.failures.push({title:'Analytics',reason:'Performance sync could not finish.'});console.error('Performance sync could not finish.')}
+    await writeFile(join(studio,'state','dashboard-sync-latest.json'),JSON.stringify(report,null,2)+'\n');
+  }
+  if(report.failures.length||onlyJob&&!report.eligible)process.exitCode=1;
 }
-main().catch(()=>{console.error('Worker failed. Verify service configuration and connectivity.');process.exitCode=1});
+main().catch(error=>{console.error(error.message);process.exitCode=1});
