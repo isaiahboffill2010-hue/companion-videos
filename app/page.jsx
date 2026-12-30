@@ -1,6 +1,8 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import SocialAccounts from './social-accounts';
+import PublishingProgress from './publishing-progress';
+import {activeDelivery,blocksSubmission,safeRetry} from '../lib/delivery.mjs';
 import {LayoutGrid,Film,Users,CalendarDays,BarChart3,Settings,ArrowUpRight,Play,RefreshCw,Plus,X,ChevronLeft,ChevronRight,Download,Trash2,CheckCircle2,Clock,Radio,Camera,MonitorPlay,Music2} from 'lucide-react';
 import {status} from '../lib/view.mjs';
 const nav=[['Overview',LayoutGrid],['Video Library',Film],['Social Accounts',Users],['Calendar',CalendarDays],['Analytics',BarChart3],['Settings',Settings]];
@@ -11,7 +13,7 @@ const blank={videos:[],deliveries:[],settings:{target:1,times:['17:00'],zone:'Am
 const count=(n)=>new Intl.NumberFormat('en',{notation:n>=10000?'compact':'standard',maximumFractionDigits:1}).format(n);
 const date=(value,zone,options={month:'short',day:'numeric'})=>new Intl.DateTimeFormat('en',{...options,timeZone:zone}).format(new Date(value));
 const sec=n=>`${Math.floor(n/60)}:${String(Math.floor(n%60)).padStart(2,'0')}`;
-const tone=s=>s==='Published'?'green':s==='Approved'?'violet':s==='Rejected'||s==='Failed to publish'?'red':s==='Scheduled'?'blue':'amber';
+const tone=s=>s==='Published'?'green':s==='Approved'?'violet':s==='Rejected'||s==='Failed to publish'?'red':['Scheduled','Publishing'].includes(s)?'blue':'amber';
 const media=(video,file)=>'/api/media/'+video.id+'/'+file;
 const summarize=(rows,key)=>{const found=rows.map(r=>r.metrics?.[key]).filter(n=>typeof n==='number');return found.length?found.reduce((a,b)=>a+b,0):null};
 const showMetric=(key,n)=>n===null?'—':key==='watchSeconds'?count(n/60)+' min':count(n);
@@ -42,9 +44,16 @@ export default function Dashboard(){
  const [range,setRange]=useState('30'),[platform,setPlatform]=useState('all'),[period,setPeriod]=useState('Month'),[anchor,setAnchor]=useState(new Date());
  const [prefs,setPrefs]=useState(blank.settings),[dest,setDest]=useState([]),[tab,setTab]=useState('instagram-reels'),[caption,setCaption]=useState(''),[tags,setTags]=useState(''),[when,setWhen]=useState('');
  const [confirmation,setConfirmation]=useState(null);
+ const [progress,setProgress]=useState(null), [progressOpen,setProgressOpen]=useState(false);
+ const [dispatching,setDispatching]=useState(false), [pollError,setPollError]=useState(false);
+ const dispatchLock=useRef(false);
  const authPoll=useRef(null);
  const zone=data.settings.zone, video=data.videos.find(v=>v.id===selected);
  const deliveries=id=>data.deliveries.filter(d=>d.video===id);
+ const active=data.deliveries.filter(activeDelivery);
+ const activeVideo=data.videos.find(v=>active.some(d=>d.video===v.id));
+ const progressVideo=data.videos.find(v=>v.id===progress?.id);
+ const destinationIds=dest.filter(id=>accounts.some(a=>a.id===id&&a.allowed)&&!blocksSubmission(deliveries(video?.id).find(d=>d.account===id)));
  const videoStatus=v=>status(v,deliveries(v.id));
  const byId=id=>data.videos.find(v=>v.id===id);
  async function load(){
@@ -75,9 +84,25 @@ export default function Dashboard(){
    window.addEventListener('storage',storage);
    return()=>{clearInterval(authPoll.current);window.removeEventListener('focus',refresh);window.removeEventListener('pageshow',refresh);window.removeEventListener('storage',storage)};
  },[]);
- useEffect(()=>{const esc=e=>{if(e.key==='Escape'){if(confirmation)setConfirmation(null);else setSelected(null)}};window.addEventListener('keydown',esc);return()=>window.removeEventListener('keydown',esc)},[confirmation]);
+ useEffect(()=>{const esc=e=>{if(e.key==='Escape'){if(confirmation)setConfirmation(null);else if(progressOpen)setProgressOpen(false);else setSelected(null)}};window.addEventListener('keydown',esc);return()=>window.removeEventListener('keydown',esc)},[confirmation,progressOpen]);
+ const watchPublishing=progressOpen||dispatching||active.length>0;
+ useEffect(()=>{
+   if(!watchPublishing)return;
+   let stopped=false,timer;
+   async function refresh(){
+     try{
+       const state=await request('publishing');
+       if(stopped)return;
+       setData(previous=>({...previous,deliveries:state.deliveries}));
+       setPollError(Boolean(state.errors));
+     }catch{if(!stopped)setPollError(true)}
+     finally{if(!stopped)timer=setTimeout(refresh,4500)}
+   }
+   void refresh();
+   return()=>{stopped=true;clearTimeout(timer)};
+ },[watchPublishing]);
  function copy(v,key){setTab(key);setCaption(v.info.platforms[key]?.caption||'');setTags((v.info.platforms[key]?.hashtags||[]).map(t=>'#'+t).join(' '))}
- function open(v){setSelected(v.id);copy(v,'instagram-reels');setDest(data.settings.destinations.filter(a=>accounts.some(x=>x.id===a&&x.allowed)));setWhen(localInput(zone))}
+ function open(v){setSelected(v.id);copy(v,'instagram-reels');setDest(data.settings.destinations.filter(a=>accounts.some(x=>x.id===a&&x.allowed)&&!blocksSubmission(deliveries(v.id).find(d=>d.account===a))));setWhen(localInput(zone))}
  async function connect(body,username){
    const tab=window.open('about:blank','_blank');
    if(tab)tab.opener=null;
@@ -118,7 +143,7 @@ export default function Dashboard(){
  }
  const nameFor=id=>accounts.find(a=>a.id===id)?.username||id;
  const published=data.deliveries.filter(d=>d.state==='published');
- const queued=data.deliveries.filter(d=>d.state==='scheduled').sort((a,b)=>Date.parse(a.date)-Date.parse(b.date));
+ const queued=data.deliveries.filter(d=>d.state==='scheduled'&&!d.immediate).sort((a,b)=>Date.parse(a.date)-Date.parse(b.date));
  const filtered=published.filter(d=>(platform==='all'||platform===d.platform)&&(range==='all'||Date.now()-Date.parse(d.date)<=Number(range)*86400000));
  const finished=v=>!v.info.kind||v.info.kind==='finished';
  const approved=data.videos.filter(v=>finished(v)&&v.review==='approved').length;
@@ -141,13 +166,44 @@ export default function Dashboard(){
  virtual.setUTCDate(virtual.getUTCDate()-((virtual.getUTCDay()+6)%7));
  const days=Array.from({length:period==='Month'?42:7},(_,i)=>new Date(+virtual+i*86400000));
  const confirm=(title,text,callback)=>setConfirmation({title,text,callback});
+ function target(id,platform){
+   const account=accounts.find(a=>a.id===id);
+   return {id,platform:account?.platform||platform,username:account?.username};
+ }
+ function showProgress(v){
+   setProgress({id:v.id,targets:deliveries(v.id).map(d=>target(d.account,d.platform)),messages:{}});
+   setProgressOpen(true);
+ }
+ async function publish(v,ids,date,retry=false){
+   if(dispatchLock.current)return;
+   dispatchLock.current=true;setDispatching(true);setPollError(false);
+   setProgress(previous=>{
+     const prior=retry&&previous?.id===v.id?previous:{targets:[],messages:{}};
+     const messages={...prior.messages};
+     for(const id of ids)delete messages[id];
+     return {id:v.id,targets:[...new Map([...prior.targets,...ids.map(id=>target(id))].map(a=>[a.id,a])).values()],messages};
+   });
+   setProgressOpen(true);
+   try{
+     const outcome=await request('dispatch',{id:v.id,accounts:ids,date,confirm:true,retry});
+     const messages=Object.fromEntries(outcome.filter(x=>x.message).map(x=>[x.account,x.message]));
+     setProgress(previous=>previous?.id===v.id?{...previous,messages:{...previous.messages,...messages}}:previous);
+   }catch(e){
+     const message=e.message==='Failed to fetch'?'Connection interrupted. Check the status before submitting again.':e.message;
+     setProgress(previous=>previous?.id===v.id?{...previous,messages:{...previous.messages,...Object.fromEntries(ids.map(id=>[id,message]))}}:previous);
+   }finally{
+     try{const result=await request('publishing');setData(previous=>({...previous,deliveries:result.deliveries}));setPollError(Boolean(result.errors))}catch{setPollError(true)}
+     dispatchLock.current=false;setDispatching(false);
+   }
+ }
  const schedule=(isNow)=>{let time;try{time=isNow?null:scheduled(when,zone)}catch(e){setError(e.message);return}
-   const labels=dest.map(nameFor).join(', ');
-   confirm(isNow?'Publish now?':'Confirm scheduled publication',isNow?`Publish “${video.info.title}” to ${labels} now?`:`Publish “${video.info.title}” to ${labels} on ${date(time,zone,{dateStyle:'medium',timeStyle:'short'})} (${zone})?`,()=>act('dispatch',{id:video.id,accounts:dest,date:time,confirm:true}));
+   if(!video||!destinationIds.length||dispatchLock.current)return;
+   const labels=destinationIds.map(nameFor).join(', ');
+   confirm(isNow?'Publish now?':'Confirm scheduled publication',isNow?`Publish “${video.info.title}” to ${labels} now?`:`Publish “${video.info.title}” to ${labels} on ${date(time,zone,{dateStyle:'medium',timeStyle:'short'})} (${zone})?`,()=>publish(video,destinationIds,time));
  };
  return <div className="shell">
  <aside className="sidebar"><a className="brand" href="/" aria-label="Companion Studio home"><span className="brand-icon"><Play size={18} fill="currentColor"/></span><div>Companion<span>Studio</span></div></a><nav aria-label="Main navigation">{nav.map(([label,C])=><button key={label} className={label===page?'active':''} aria-current={label===page?'page':undefined} onClick={()=>{setPage(label);setSelected(null)}} title={label}><C size={19}/><span>{label}</span></button>)}</nav><div className="sidebar-footer"><span className="avatar">CS</span><div>Companion Studio<small>Workspace</small></div></div></aside>
- <main><header className="top"><span>Workspace <ChevronRight size={13}/> {page}</span><span className="secure"><span/> {data.publishEnabled?'Approval required':'Publishing disabled'}</span></header>
+ <main><header className="top"><span>Workspace <ChevronRight size={13}/> {page}</span>{(activeVideo||progressVideo)&&!progressOpen&&<button className="button publishing-shortcut" onClick={()=>progressVideo?setProgressOpen(true):showProgress(activeVideo)}>Publishing progress</button>}<span className="secure"><span/> {data.publishEnabled?'Approval required':'Publishing disabled'}</span></header>
  <section className="content"><div className="heading"><div><h1>{page}</h1><p>{subtitle[page]}</p></div>{['Overview','Calendar','Analytics'].includes(page)&&<button className="button" onClick={()=>act('refresh',{},'Publishing and analytics refreshed.')} disabled={busy||!data.integration}><RefreshCw size={16}/> Refresh</button>}</div>
  {error&&<div className="alert" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}><X size={17}/></button></div>}
  {notice&&<div className="alert success" role="status">{notice}<button aria-label="Dismiss message" onClick={()=>setNotice('')}><X size={17}/></button></div>}
@@ -158,7 +214,11 @@ export default function Dashboard(){
  {page==='Analytics'&&<><div className="toolbar"><select aria-label="Date range" value={range} onChange={e=>setRange(e.target.value)}><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="all">All time</option></select><select aria-label="Social platform" value={platform} onChange={e=>setPlatform(e.target.value)}><option value="all">All platforms</option>{Object.entries(icons).map(([id])=><option key={id} value={id}>{names[id]}</option>)}</select></div><div className="stats">{metrics.map(([id,label])=><article className="stat" key={id}><div>{label}</div><strong>{showMetric(id,summarize(filtered,id))}</strong></article>)}</div><p className="muted analytics-note">Lifetime metrics for posts published in the selected period. A dash indicates unavailable data.</p><div className="overview-columns"><section><h2>Best-performing videos</h2><div className="panel rows">{data.videos.filter(v=>summarize(filtered.filter(d=>d.video===v.id),'views')!==null).sort((a,b)=>summarize(filtered.filter(d=>d.video===b.id),'views')-summarize(filtered.filter(d=>d.video===a.id),'views')).slice(0,8).map(v=><button className="row" key={v.id} onClick={()=>open(v)}>{thumb(v)}<span><strong>{v.info.title}</strong><small>{count(summarize(filtered.filter(d=>d.video===v.id),'views'))} views</small></span><ChevronRight size={16}/></button>)}{!filtered.some(d=>d.metrics?.views!=null)&&<Empty icon={BarChart3} title="No view data for this period"/>}</div></section><section><h2>Performance by platform</h2><div className="panel rows">{Object.keys(icons).filter(p=>platform==='all'||platform===p).map(p=><div className="row" key={p}><Icon platform={p}/><span><strong>{names[p]}</strong><small>{filtered.filter(d=>d.platform===p).length} posts in range</small></span><strong>{showMetric('views',summarize(filtered.filter(d=>d.platform===p),'views'))} views</strong></div>)}</div></section></div></>}
  {page==='Settings'&&<form className="panel settings" onSubmit={e=>{e.preventDefault();act('settings',prefs)}}><h2>Publishing preferences</h2><div className="form-grid"><label>Daily video target<select value={prefs.target} onChange={e=>setPrefs({...prefs,target:Number(e.target.value)})}><option value="1">One video</option><option value="2">Two videos</option></select></label><label>Time zone<input required value={prefs.zone} onChange={e=>setPrefs({...prefs,zone:e.target.value})}/></label><label>Preferred publishing times<input type="time" value={prefs.times[0]} required onChange={e=>setPrefs({...prefs,times:[e.target.value,...prefs.times.slice(1)]})}/><input type="time" aria-label="Second publishing time" value={prefs.times[1]||''} onChange={e=>setPrefs({...prefs,times:e.target.value?[prefs.times[0],e.target.value]:[prefs.times[0]]})}/></label><label>Monthly budget limit (USD)<input type="number" min="0" max="100" value={prefs.budget} onChange={e=>setPrefs({...prefs,budget:Number(e.target.value)})}/></label></div><h3>Default Companion destinations</h3>{accounts.filter(a=>a.allowed).map(a=><label key={a.id} className="check"><input type="checkbox" checked={prefs.destinations.includes(a.id)} onChange={e=>setPrefs({...prefs,destinations:e.target.checked?[...prefs.destinations,a.id]:prefs.destinations.filter(id=>id!==a.id)})}/>{names[a.platform]} · {a.username}</label>)}{!accounts.some(a=>a.allowed)&&<p className="muted">Choose Companion destinations in Social Accounts.</p>}<h3>Integrations</h3><p>Post for Me · {data.integration?(accountError?'Connection check failed':'Configured'):'Not configured'}</p><p>Human approval · Always required</p><button className="button primary" disabled={busy}>Save settings</button></form>}
  </section></main>
- {video&&<div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setSelected(null)}}><section className="modal" role="dialog" aria-modal="true" aria-label={video.info.title}><div className="modal-head"><div><h2>{video.info.title}</h2><Badge value={videoStatus(video)}/></div><button className="button icon" aria-label="Close video" onClick={()=>setSelected(null)}><X size={20}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}{notice&&<div className="alert success" role="status">{notice}</div>}<div className="review"><div><video controls playsInline preload="metadata" poster={media(video,'poster.jpg')} src={media(video,'video.mp4')}/><a className="button" href={media(video,'video.mp4')+'?download=1'}><Download size={16}/> Download MP4</a></div><div className="review-controls"><h3>Review</h3>{video.info.description&&<p className="muted">{video.info.description}</p>}{!finished(video)&&<p className="muted">Archived · {video.review==='pending'?'No historical approval recorded':video.review}</p>}<div className="toolbar"><button className="button primary" disabled={busy||!finished(video)||video.review==='approved'} onClick={()=>act('review',{id:video.id,review:'approved',sha:video.info.sha},'Approved for publishing.')}>Approve</button><button className="button" disabled={busy||!finished(video)||video.review==='rejected'} onClick={()=>act('review',{id:video.id,review:'rejected',sha:video.info.sha},'Video rejected.')}>Reject</button><button className="button account-disconnect" disabled={busy} onClick={()=>confirm('Delete this video?', 'Remove “'+video.info.title+'” from the library and prevent automatic reimport. The Windows project files are kept.',()=>act('delete-video',{id:video.id,sha:video.info.sha,confirm:true},'Video removed from the library.'))}><Trash2 size={16}/> Delete Video</button></div><h3>Publishing copy</h3><select aria-label="Caption platform" value={tab} onChange={e=>copy(video,e.target.value)}>{Object.keys(video.info.platforms).map(k=><option value={k} key={k}>{names[k]||k}</option>)}</select><textarea aria-label="Caption" rows="4" maxLength="2100" value={caption} onChange={e=>setCaption(e.target.value)}/><input aria-label="Hashtags" value={tags} onChange={e=>setTags(e.target.value)}/><button className="button" disabled={busy} onClick={()=>act('copy',{id:video.id,platform:tab,caption,hashtags:tags.trim().split(/\s+/).filter(Boolean).map(t=>t.replace(/^#/,''))},'Publishing copy saved.')}>Save copy</button><h3>Destinations</h3>{accounts.filter(a=>a.allowed).map(a=><label className="check" key={a.id}><input type="checkbox" checked={dest.includes(a.id)} onChange={e=>setDest(e.target.checked?[...dest,a.id]:dest.filter(id=>id!==a.id))}/><Icon platform={a.platform}/>{a.username}</label>)}{!accounts.some(a=>a.allowed)&&<p className="muted">Assign a connected Companion account first.</p>}<label>Publishing time ({zone})<input type="datetime-local" value={when} onChange={e=>setWhen(e.target.value)}/></label><div className="toolbar"><button className="button primary" disabled={busy||!finished(video)||video.review!=='approved'||!dest.length||!data.publishEnabled} onClick={()=>schedule(true)}>Publish now</button><button className="button" disabled={busy||!finished(video)||video.review!=='approved'||!dest.length||!data.publishEnabled} onClick={()=>schedule(false)}>Schedule</button></div>{deliveries(video.id).map(d=><div className="delivery" key={d.account}><span>{names[d.platform]} · {d.state} · {date(d.date,zone,{dateStyle:'short',timeStyle:'short'})}</span>{d.canEdit&&<div className="toolbar"><button className="button" disabled={busy} onClick={()=>{let t;try{t=scheduled(when,zone)}catch(e){setError(e.message);return}confirm('Reschedule post?',date(t,zone,{dateStyle:'medium',timeStyle:'short'}),()=>act('reschedule',{id:video.id,account:d.account,date:t,confirm:true}))}}>Reschedule</button><button className="button" disabled={busy} onClick={()=>confirm('Cancel scheduled post?',names[d.platform]+' · '+nameFor(d.account),()=>act('cancel',{id:video.id,account:d.account,confirm:true}))}>Cancel</button></div>}</div>)}</div></div></section></div>}
+ {video&&<div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)setSelected(null)}}><section className="modal" role="dialog" aria-modal="true" aria-label={video.info.title}><div className="modal-head"><div><h2>{video.info.title}</h2><Badge value={videoStatus(video)}/></div><button className="button icon" aria-label="Close video" onClick={()=>setSelected(null)}><X size={20}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}{notice&&<div className="alert success" role="status">{notice}</div>}<div className="review"><div><video controls playsInline preload="metadata" poster={media(video,'poster.jpg')} src={media(video,'video.mp4')}/><a className="button" href={media(video,'video.mp4')+'?download=1'}><Download size={16}/> Download MP4</a></div><div className="review-controls"><h3>Review</h3>{video.info.description&&<p className="muted">{video.info.description}</p>}{!finished(video)&&<p className="muted">Archived · {video.review==='pending'?'No historical approval recorded':video.review}</p>}<div className="toolbar"><button className="button primary" disabled={busy||!finished(video)||video.review==='approved'} onClick={()=>act('review',{id:video.id,review:'approved',sha:video.info.sha},'Approved for publishing.')}>Approve</button><button className="button" disabled={busy||!finished(video)||video.review==='rejected'} onClick={()=>act('review',{id:video.id,review:'rejected',sha:video.info.sha},'Video rejected.')}>Reject</button><button className="button account-disconnect" disabled={busy} onClick={()=>confirm('Delete this video?', 'Remove “'+video.info.title+'” from the library and prevent automatic reimport. The Windows project files are kept.',()=>act('delete-video',{id:video.id,sha:video.info.sha,confirm:true},'Video removed from the library.'))}><Trash2 size={16}/> Delete Video</button></div><h3>Publishing copy</h3><select aria-label="Caption platform" value={tab} onChange={e=>copy(video,e.target.value)}>{Object.keys(video.info.platforms).map(k=><option value={k} key={k}>{names[k]||k}</option>)}</select><textarea aria-label="Caption" rows="4" maxLength="2100" value={caption} onChange={e=>setCaption(e.target.value)}/><input aria-label="Hashtags" value={tags} onChange={e=>setTags(e.target.value)}/><button className="button" disabled={busy} onClick={()=>act('copy',{id:video.id,platform:tab,caption,hashtags:tags.trim().split(/\s+/).filter(Boolean).map(t=>t.replace(/^#/,''))},'Publishing copy saved.')}>Save copy</button><h3>Destinations</h3>{accounts.filter(a=>a.allowed).map(a=><label className="check" key={a.id}><input type="checkbox" checked={destinationIds.includes(a.id)} disabled={dispatching||blocksSubmission(deliveries(video.id).find(d=>d.account===a.id))} onChange={e=>setDest(e.target.checked?[...dest,a.id]:dest.filter(id=>id!==a.id))}/><Icon platform={a.platform}/>{a.username}</label>)}{!accounts.some(a=>a.allowed)&&<p className="muted">Assign a connected Companion account first.</p>}<label>Publishing time ({zone})<input type="datetime-local" value={when} onChange={e=>setWhen(e.target.value)}/></label><div className="toolbar"><button className="button primary" disabled={busy||!finished(video)||video.review!=='approved'||dispatching||!destinationIds.length||!data.publishEnabled} onClick={()=>schedule(true)}>Publish now</button><button className="button" disabled={busy||!finished(video)||video.review!=='approved'||dispatching||!destinationIds.length||!data.publishEnabled} onClick={()=>schedule(false)}>Schedule</button></div>{deliveries(video.id).length>0&&<button className="button" onClick={()=>showProgress(video)}>View publishing progress</button>}{deliveries(video.id).map(d=><div className="delivery" key={d.account}><span>{names[d.platform]} · {activeDelivery(d)?'Publishing':d.state} · {date(d.date,zone,{dateStyle:'short',timeStyle:'short'})}</span>{d.canEdit&&<div className="toolbar"><button className="button" disabled={busy} onClick={()=>{let t;try{t=scheduled(when,zone)}catch(e){setError(e.message);return}confirm('Reschedule post?',date(t,zone,{dateStyle:'medium',timeStyle:'short'}),()=>act('reschedule',{id:video.id,account:d.account,date:t,confirm:true}))}}>Reschedule</button><button className="button" disabled={busy} onClick={()=>confirm('Cancel scheduled post?',names[d.platform]+' · '+nameFor(d.account),()=>act('cancel',{id:video.id,account:d.account,confirm:true}))}>Cancel</button></div>}</div>)}</div></div></section></div>}
+ {progressOpen&&progressVideo&&<PublishingProgress video={progressVideo} poster={media(progressVideo,'poster.jpg')} targets={progress.targets} deliveries={deliveries(progressVideo.id)} notice={progress} pollError={pollError} PlatformIcon={Icon} names={names} canRetry={!dispatching&&data.publishEnabled&&progressVideo.review==='approved'} close={()=>setProgressOpen(false)} onRetry={id=>{
+   const delivery=deliveries(progressVideo.id).find(d=>d.account===id);
+   if(safeRetry(delivery))confirm('Retry this upload?','No post was submitted during the failed upload. Retry only '+nameFor(id)+'?',()=>publish(progressVideo,[id],delivery.immediate?null:delivery.date,true));
+ }}/>}
  {confirmation&&<div className="overlay confirm"><section className="panel confirmation" role="alertdialog" aria-modal="true" aria-label={confirmation.title}><h2>{confirmation.title}</h2><p>{confirmation.text}</p><div className="toolbar"><button autoFocus className="button" onClick={()=>setConfirmation(null)}>Go back</button><button className="button primary" onClick={()=>{const callback=confirmation.callback;setConfirmation(null);callback()}}>Confirm</button></div></section></div>}
  </div>
 }

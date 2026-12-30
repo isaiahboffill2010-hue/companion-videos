@@ -1,5 +1,5 @@
 import { dashboardAuth,workerAuth } from '../../../lib/rules.mjs';
-import { accountList,media,mutate,overview,worker } from '../../../lib/service.mjs';
+import { accountList,media,mutate,overview,publishingProgress,worker } from '../../../lib/service.mjs';
 export const runtime='nodejs';
 export const maxDuration=300;
 const json=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
@@ -10,6 +10,7 @@ export async function GET(request,{params}){
   try{
     if(action==='media')return await media(request,id,file);
     if(action==='accounts')return json(await accountList());
+    if(action==='publishing')return json(await publishingProgress());
     if(action==='overview')return json(await overview());
     return json({error:'Not found.'},404);
   }catch(error){return errorResponse(error)}
