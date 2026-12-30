@@ -59,4 +59,3 @@ npm run dev
 ```
 
 For local use, supply dashboard settings with an ignored local env file or process environment. Set `DASHBOARD_ORIGIN=http://localhost:3000` and use isolated development storage. The unit tests cover the auth, destination, confirmation, range, scheduling payload and metrics logic. Complete the first authenticated cloud sync and browser playback with publishing disabled after configuring Vercel. A successful production build does not provision those services.
-

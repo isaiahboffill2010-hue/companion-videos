@@ -114,4 +114,3 @@ export default function Dashboard(){
  {confirmation&&<div className="overlay confirm"><section className="panel confirmation" role="alertdialog" aria-modal="true" aria-label={confirmation.title}><h2>{confirmation.title}</h2><p>{confirmation.text}</p><div className="toolbar"><button autoFocus className="button" onClick={()=>setConfirmation(null)}>Go back</button><button className="button primary" onClick={()=>{const callback=confirmation.callback;setConfirmation(null);callback()}}>Confirm</button></div></section></div>}
  </div>
 }
-
