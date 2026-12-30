@@ -4,7 +4,8 @@ param(
     [string]$Video,
     [string]$Title,
     [string]$Description,
-    [string]$Job
+    [string]$Job,
+    [string]$VideoId
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -15,7 +16,7 @@ if ($CheckOnly) {
 } else {
     $envFile = Join-Path $Studio '../Creative-Director/.env.local'
     if ($Video) {
-        node --env-file="$envFile" $entry $Studio --register $Video $Title $Description
+        node --env-file="$envFile" $entry $Studio --register $Video $VideoId $Title $Description
     } elseif ($Job) {
         node --env-file="$envFile" $entry $Studio --job $Job
     } else {
