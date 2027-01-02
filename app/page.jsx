@@ -41,6 +41,15 @@ function scheduled(value,zone){
 export default function Dashboard(){
  const [page,setPage]=useState('Overview'),[data,setData]=useState(blank),[accounts,setAccounts]=useState([]),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[accountError,setAccountError]=useState('');
  const [selected,setSelected]=useState(null),[filter,setFilter]=useState('All videos'),[query,setQuery]=useState('');
+ const [storage,setStorage]=useState(undefined);
+ useEffect(()=>{
+   if(page!=='Overview')return;
+   let active=true;
+   const refresh=()=>request('storage').then(value=>{if(active)setStorage(value)}).catch(()=>{if(active)setStorage(null)});
+   void refresh();
+   const timer=setInterval(refresh,300000);
+   return ()=>{active=false;clearInterval(timer)};
+ },[page]);
  const [range,setRange]=useState('30'),[platform,setPlatform]=useState('all'),[period,setPeriod]=useState('Month'),[anchor,setAnchor]=useState(new Date());
  const [prefs,setPrefs]=useState(blank.settings),[dest,setDest]=useState([]),[tab,setTab]=useState('instagram-reels'),[caption,setCaption]=useState(''),[tags,setTags]=useState(''),[when,setWhen]=useState('');
  const [confirmation,setConfirmation]=useState(null);
@@ -207,6 +216,16 @@ export default function Dashboard(){
  <section className="content"><div className="heading"><div><h1>{page}</h1><p>{subtitle[page]}</p></div>{['Overview','Calendar','Analytics'].includes(page)&&<button className="button" onClick={()=>act('refresh',{},'Publishing and analytics refreshed.')} disabled={busy||!data.integration}><RefreshCw size={16}/> Refresh</button>}</div>
  {error&&<div className="alert" role="alert">{error}<button aria-label="Dismiss error" onClick={()=>setError('')}><X size={17}/></button></div>}
  {notice&&<div className="alert success" role="status">{notice}<button aria-label="Dismiss message" onClick={()=>setNotice('')}><X size={17}/></button></div>}
+ {page==='Overview'&&<section className="panel settings" aria-label="R2 storage usage">
+   <h2>Video storage</h2>
+   {storage===undefined?<p className="muted">Checking private R2 usage…</p>:!storage?<p role="status">R2 usage is currently unavailable.</p>:<>
+     <p><strong>{(storage.bytes/1e9).toFixed(2)} GB stored</strong> · {(storage.reservedBytes/1e9).toFixed(2)} GB reserved · {(storage.limitBytes/1e9).toFixed(0)} GB upload limit</p>
+     <progress aria-label="Stored and reserved capacity" max={storage.limitBytes} value={Math.min(storage.limitBytes,storage.bytes+storage.reservedBytes)} />
+     {storage.bytes+storage.reservedBytes>=storage.warningBytes&&<p className="alert" role="status">Storage and pending uploads have reached 7 GB. Any upload that would exceed 8 GB stays on the production computer.</p>}
+     <p className="muted">Studio operations this month (UTC) · Class A {storage.classA.toLocaleString()} · Class B {storage.classB.toLocaleString()}</p>
+     <small className="muted">Class A includes upload authorizations. Account-wide billable usage is available in Cloudflare.</small>
+   </>}
+ </section>}
  {page==='Overview'&&<><div className="stats">{statCards.map(([label,n,C])=><article className="stat" key={label}><div><span>{label}</span><C size={17}/></div><strong>{loading?'—':n}</strong></article>)}</div><div className="overview-columns"><section><div className="section-head"><h2>Recent videos</h2><button className="link" onClick={()=>setPage('Video Library')}>View library <ArrowUpRight size={15}/></button></div>{grid(data.videos.slice(0,3))}</section><section><div className="section-head"><h2>Upcoming posts</h2><button className="link" onClick={()=>setPage('Calendar')}>Calendar <ArrowUpRight size={15}/></button></div>{queued.length?<div className="panel rows">{queued.slice(0,6).map(d=><button className="row" key={d.video+d.account} onClick={()=>open(byId(d.video))}><Icon platform={d.platform}/><span><strong>{byId(d.video)?.info.title}</strong><small>{date(d.date,zone,{dateStyle:'medium',timeStyle:'short'})}</small></span><ChevronRight size={15}/></button>)}</div>:<Empty icon={CalendarDays} title="The calendar is clear">Scheduled posts will appear here.</Empty>}</section></div></>}
  {page==='Video Library'&&<><div className="toolbar"><input placeholder="Search videos" aria-label="Search videos" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Filter by status" value={filter} onChange={e=>setFilter(e.target.value)}>{['All videos','Awaiting approval','Approved','Rejected','Scheduled','Published','Failed to publish'].map(s=><option key={s}>{s}</option>)}</select></div>{grid(list)}</>}
  {page==='Social Accounts'&&<SocialAccounts accounts={accounts} accountError={accountError} busy={busy} integration={data.integration} act={act} connect={connect} confirm={confirm} refresh={load}/>}

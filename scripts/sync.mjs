@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { put } from '@vercel/blob/client';
 import { validLibraryKey } from '../lib/library.mjs';
+import { uploadR2 } from './r2-upload.mjs';
 const origin=process.env.DASHBOARD_ORIGIN?.trim();
 const token=process.env.STUDIO_SYNC_TOKEN?.trim();
 const studio=resolve(process.argv[2]||'../Companion-Marketing/Studio');
@@ -22,7 +23,7 @@ async function call(action,extra={}){
   if(url.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(url.hostname))throw Error('Dashboard origin must use HTTPS.');
   const r=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(290000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
     body:JSON.stringify({action,...extra})});
-  if(!r.ok)throw Error('Dashboard worker returned HTTP '+r.status);
+  if(!r.ok)throw Object.assign(Error(r.status===507?'R2 storage limit or reservation conflict. Finished files remain saved locally.':'Dashboard worker returned HTTP '+r.status),{status:r.status});
   return r.json();
 }
 async function candidate(folder,job){
@@ -43,15 +44,17 @@ async function candidate(folder,job){
   return {id:'sha256-'+exp.sha256,key:'studio-'+job,video,
     info:{title:draft.content.title,description:draft.content.takeaway||platforms['youtube-shorts'].description,duration,created:mtime.toISOString(),versionAt:mtime.toISOString(),sha:exp.sha256,context:{topic,hook,category,storyStyle,seconds:duration},platforms}};
 }
-async function upload(x,identity,name,file,contentType){
+async function upload(x,identity,name,file,contentType,sizes){
   const id=x.id;
-  const ticket=await call('upload-ticket',{...identity,id,file:name,bytes:(await stat(file)).size});
+  const ticket=await call('upload-ticket',{...identity,...sizes,id,file:name,bytes:(await stat(file)).size});
   if(ticket.exists)return;
+  if(ticket.store==='r2')return uploadR2(ticket,file);
   try{
     await put('studio/'+id+'/'+name,createReadStream(file),{access:'private',token:ticket.token,contentType,multipart:name==='video.mp4'});
   }catch(error){
     const code=error.statusCode||error.status;
-    if(!/already exists/i.test(error.message))throw Error('Private '+name+' upload failed ('+error.name+(code?', HTTP '+code:'')+').');
+    const reason=String(error.message).match(/quota|rate limit|forbidden|unauthorized|storage limit|invalid token|bad request|network|fetch failed|multipart|maximum|timeout|bandwidth/i)?.[0];
+    if(!/already exists/i.test(error.message))throw Error('Private '+name+' upload failed ('+error.name+(code?', HTTP '+code:'')+(reason?', '+reason:'')+').');
   }
 }
 async function ingest(x){
@@ -63,8 +66,9 @@ async function ingest(x){
     const poster=join(dir,'poster.jpg');
     const ff=spawnSync(process.env.FFMPEG_EXE||'ffmpeg',['-nostdin','-hide_banner','-loglevel','error','-ss',String(Math.min(4,x.info.duration*.23)),'-i',x.video,'-vf','scale=450:-2','-frames:v','1','-q:v','3',poster],{windowsHide:true});
     if(ff.status!==0||!(await stat(poster)).size)throw Error('FFmpeg thumbnail extraction failed.');
-    await upload(x,identity,'video.mp4',x.video,'video/mp4');
-    await upload(x,identity,'poster.jpg',poster,'image/jpeg');
+    const sizes={videoBytes:(await stat(x.video)).size,posterBytes:(await stat(poster)).size};
+    await upload(x,identity,'video.mp4',x.video,'video/mp4',sizes);
+    await upload(x,identity,'poster.jpg',poster,'image/jpeg',sizes);
     const result=await call('ingest',{key:x.key,id:x.id,info:x.info,previousSha});
     return result.saved?'synced':result.decision;
   }finally{await rm(dir,{recursive:true,force:true})}
@@ -109,7 +113,10 @@ async function fromFile(entry){
 }
 async function withRetry(x){
  for(let attempt=0;attempt<3;attempt++){
-   try{return await ingest(x)}catch(error){if(attempt===2)throw error;await sleep(1000*2**attempt)}
+   try{return await ingest(x)}catch(error){
+     if(attempt===2||[400,401,403,413,415,507].includes(error.status))throw error;
+     await sleep(1000*2**attempt);
+   }
  }
 }
 async function main(){
@@ -159,6 +166,22 @@ async function main(){
   }
   if(!checkOnly){
     try{if(!onlyJob)await importPerformance()}catch{report.failures.push({title:'Analytics',reason:'Performance sync could not finish.'});console.error('Performance sync could not finish.')}
+    if(!onlyJob&&process.env.STUDIO_R2_MONITOR==='1'){
+      const file=join(studio,'state','r2-usage.json');
+      const previous=await read(file).catch(()=>null);
+      const checkedAt=new Date().toISOString();
+      if(previous?.checkedAt?.slice(0,10)!==checkedAt.slice(0,10)){
+        try{
+          const usage=await call('storage-usage');
+          const warning=usage.bytes+usage.reservedBytes>=usage.warningBytes;
+          await writeFile(file,JSON.stringify({...usage,warning},null,2)+'\n');
+          if(warning)console.warn('Studio R2 storage and pending uploads total at least 7 GB.');
+        }catch{
+          await writeFile(file,JSON.stringify({checkedAt,error:'R2 usage check failed',lastKnown:previous?.bytes??previous?.lastKnown??null})+'\n');
+          console.warn('R2 usage check failed.');
+        }
+      }
+    }
     await writeFile(join(studio,'state','dashboard-sync-latest.json'),JSON.stringify(report,null,2)+'\n');
   }
   if(report.failures.length||onlyJob&&!report.eligible)process.exitCode=1;
